@@ -83,7 +83,24 @@ reads clearly.
   it keeps a stack). "BUMPED" in the header counts tickets
   bumped this session.
 - **Demo mode:** loads with 6 realistic sample orders at staggered
-  ages so all three colors show. "Reset demo" restores them.
+  ages so all three colors show. "Reset demo" restores them — paid
+  online orders are never touched by a reset.
+- **Online orders (live):** paid orders from the customer ordering
+  site (`beacon-order`) arrive via the Cloudflare Worker
+  (`GET /orders?since=<ISO>`, polled every 15s and whenever the
+  screen becomes visible). They land on the board with a green
+  **PAID ✓** badge, the pickup time, and the full item spec
+  (toppings/halves, flavor + celery + sauce, add-ins) plus any
+  customer note. The header badge reads **● ONLINE — LIVE** while
+  the feed works, **○ ONLINE OFFLINE — DEMO ONLY** when it can't
+  be reached. Station filtering works the same as for demo orders
+  (pizza-only tickets don't show on the no-pizza screen).
+  Bumped paid orders never come back — not on the next poll, not
+  after a demo reset. Demo orders are seeded on a fresh board, but
+  once the live feed is confirmed they come off the board, so a
+  live kitchen sees only real paid orders (plus hand-added ones).
+  When the feed can't be reached, the demo seed stays and the
+  badge reads DEMO ONLY.
 - **Add test order:** "+ New order" opens a quick-pick form — pick
   a pizza size (12"/16"/18"/GF 10"), tap items (pizzas, wings,
   sandwiches, pastas, salads, apps & sides, soups, dessert,
@@ -96,13 +113,17 @@ reads clearly.
 
 ## What it does NOT do yet (by design)
 
-- No Square connection — no credentials exist yet. When the owner
-  authorizes a Square developer app, only `orders.js` changes.
 - No ticket printer, no sounds, no multi-screen sync. Each screen
   runs its own copy for now: **bumping a ticket on one monitor
   does NOT remove it from the other** — state lives in each
   device's localStorage, so the two monitors don't talk to each
-  other yet. Live sync comes later with the Square integration.
+  other yet. (Each monitor polls the Worker independently, so both
+  SEE the same paid orders — but a bump on one does not clear it
+  from the other.) Live sync comes later with the Square integration.
+- No direct Square connection — the KDS reads paid orders from the
+  Cloudflare Worker, which is the only thing that talks to Square.
+  Counter/POS orders are not on this board yet (only demo/manual
+  test orders and paid online orders).
 
 ## Questions for Vince (things that would change the design)
 

@@ -1,7 +1,9 @@
 /* Beacon KDS — display logic.
-   All order data comes from orders.js (KDS_DATA.fetchOrders).
-   This file only renders, times, bumps, recalls, and adds
-   test orders. No network, no login, no settings. */
+   All order data comes from orders.js (KDS_DATA.fetchOrders for
+   the demo seed, KDS_DATA.fetchOnlineOrders for paid online
+   orders). This file only renders, times, bumps, recalls, and
+   adds test orders. No login, no settings. The only network is
+   the Worker poll for paid online orders (see pollOnline). */
 
 (function () {
   "use strict";
@@ -13,6 +15,10 @@
   // and the demo reseeds fresh.
   var STORAGE_KEY = "beacon-kds-v3";
   var STALE_AFTER = 3 * 60 * MIN; // saved demo older than 3h -> reseed
+  // Bumped online orders, kept apart from the board state so a
+  // "Reset demo" (or a stale reseed) can never bring a finished
+  // paid order back onto the board. Just their ids.
+  var BUMPED_ONLINE_KEY = "beacon-kds-bumped-online-v1";
 
   // Age thresholds (minutes): green under 10, amber 10-15, red over 15.
   var WARN_AT = 10;
@@ -109,8 +115,11 @@
     orders: [],       // active, newest first
     bumped: [],       // bumped stack, most recent last (for recall)
     bumpedTotal: 0,   // bumped this session (shown in the header)
-    nextNumber: 215
+    nextNumber: 215,
+    onlineSince: null // ISO watermark for the Worker poll (max createdAt merged)
   };
+
+  var onlineStatus = "checking"; // "checking" | "live" | "offline"
 
   var draft = { items: [], size: '16"', type: "takeout" };
 
@@ -155,8 +164,42 @@
       saved.orders.forEach(function (o) { if (o.placedAt > newest) newest = o.placedAt; });
       if (newest && Date.now() - newest > STALE_AFTER) return false;
       state = saved;
+      if (!state.onlineSince) state.onlineSince = null;
       return true;
     } catch (e) { return false; }
+  }
+
+  /* ---------- bumped online orders (never come back) ---------- */
+
+  function loadBumpedOnlineIds() {
+    try {
+      var raw = localStorage.getItem(BUMPED_ONLINE_KEY);
+      var list = raw ? JSON.parse(raw) : [];
+      return Array.isArray(list) ? list : [];
+    } catch (e) { return []; }
+  }
+  function saveBumpedOnlineIds(list) {
+    try { localStorage.setItem(BUMPED_ONLINE_KEY, JSON.stringify(list)); } catch (e) {}
+  }
+  function markOnlineBumped(id) {
+    var list = loadBumpedOnlineIds();
+    if (list.indexOf(id) === -1) { list.push(id); saveBumpedOnlineIds(list); }
+  }
+  function unmarkOnlineBumped(id) {
+    var list = loadBumpedOnlineIds();
+    var i = list.indexOf(id);
+    if (i !== -1) { list.splice(i, 1); saveBumpedOnlineIds(list); }
+  }
+  function isOnlineOrder(order) {
+    return !!order && typeof order.id === "string" && order.id.indexOf("online-") === 0;
+  }
+
+  // Demo-seeded tickets (ids "ord-209".."ord-214" from
+  // buildDemoOrders). Hand-added tickets are "ord-local-…" and
+  // are NOT demo — they stay on a live board.
+  function isDemoOrder(order) {
+    return !!order && typeof order.id === "string" &&
+      order.id.indexOf("ord-") === 0 && order.id.indexOf("ord-local-") !== 0;
   }
 
   function showToast(msg) {
@@ -247,18 +290,31 @@
       var size = it.size ? '<span class="size">' + esc(it.size) + "</span> " : "";
       var mods = (it.mods && it.mods.length)
         ? '<div class="item-mods">' + it.mods.map(esc).join(" · ") + "</div>" : "";
+      // Online orders carry the full spec in `detail` (toppings /
+      // halves, flavor + celery + sauce, add-ins) and any customer
+      // note in `notes` — both render under the item so the
+      // kitchen sees exactly what to make.
+      var detail = it.detail
+        ? '<div class="item-detail">' + esc(it.detail) + "</div>" : "";
+      var notes = it.notes
+        ? '<div class="item-notes">Note: ' + esc(it.notes) + "</div>" : "";
       return '<li><div class="item-line"><span class="qty">' + it.qty + "×</span> " +
-        size + esc(it.name) + "</div>" + mods + "</li>";
+        size + esc(it.name) + "</div>" + mods + detail + notes + "</li>";
     }).join("");
 
     var typeLabel = order.type === "dine-in" ? "DINE-IN" : "TAKEOUT";
     var typeClass = order.type === "dine-in" ? "" : " takeout";
+    var paidBadge = order.paid
+      ? '<span class="paid-badge">PAID \u2713</span>' : "";
+    var pickupLine = order.pickupTime
+      ? '<div class="order-pickup">Pickup ' + esc(order.pickupTime) + "</div>" : "";
 
     return '<article class="ticket status-' + status + '" data-id="' + esc(order.id) + '">' +
       '<div class="ticket-head"><div>' +
         '<div class="order-no">#' + order.number + "</div>" +
         '<div class="order-name">' + esc(order.name) + "</div>" +
-        '<span class="type-badge' + typeClass + '">' + typeLabel + "</span>" +
+        pickupLine +
+        '<span class="type-badge' + typeClass + '">' + typeLabel + "</span>" + paidBadge +
       "</div>" +
       '<div class="elapsed"><div class="mins" data-elapsed-for="' + esc(order.id) + '">' +
         elapsedText(order.placedAt) +
@@ -310,6 +366,76 @@
     });
   }
 
+  /* ---------- online orders (Worker poll) ---------- */
+
+  // The header badge says whether paid online orders are flowing
+  // in. When the feed is live, demo tickets come off the board
+  // (pollOnline removes them); when it is offline, the demo seed
+  // stays so the layout is still visible.
+  function setOnlineStatus(status) {
+    onlineStatus = status;
+    var badge = $("online-badge");
+    if (!badge) return;
+    if (status === "live") {
+      badge.textContent = "● ONLINE — LIVE";
+      badge.classList.add("live");
+    } else if (status === "offline") {
+      badge.textContent = "○ ONLINE OFFLINE — DEMO ONLY";
+      badge.classList.remove("live");
+    } else {
+      badge.textContent = "… CHECKING ONLINE ORDERS";
+      badge.classList.remove("live");
+    }
+  }
+
+  // Merge freshly polled online orders onto the board. An order
+  // is skipped when it is already on the board, already bumped
+  // this session, or in the bumped-online list (a finished paid
+  // order must never come back, even after a demo reset). The
+  // manual-order counter is kept above every online number so a
+  // hand-added ticket can never share a number with a paid one.
+  function mergeOnlineOrders(fetched) {
+    if (!fetched || !fetched.orders || !fetched.orders.length) return 0;
+    var bumpedIds = loadBumpedOnlineIds();
+    var added = 0;
+    fetched.orders.forEach(function (o) {
+      var onBoard = state.orders.some(function (x) { return x.id === o.id; });
+      var bumped = state.bumped.some(function (x) { return x.id === o.id; });
+      if (onBoard || bumped || bumpedIds.indexOf(o.id) !== -1) return;
+      state.orders.push(o);
+      added++;
+      if (o.number && o.number >= state.nextNumber) state.nextNumber = o.number + 1;
+    });
+    if (added > 0) {
+      save();
+      render();
+      var newest = fetched.orders[fetched.orders.length - 1];
+      showToast("New online order #" + newest.number + " — " + newest.name);
+    }
+    return added;
+  }
+
+  function pollOnline() {
+    var since = state.onlineSince || KDS_DATA.initialOnlineSinceIso();
+    KDS_DATA.fetchOnlineOrders(since).then(function (result) {
+      if (!result) { setOnlineStatus("offline"); return; }
+      setOnlineStatus("live");
+      // Live feed confirmed: demo tickets are fake, so they come
+      // off the board. Online + hand-added orders stay.
+      var hadDemo = false;
+      state.orders = state.orders.filter(function (o) {
+        if (isDemoOrder(o)) { hadDemo = true; return false; }
+        return true;
+      });
+      if (result.latestCreatedAt && (!state.onlineSince || result.latestCreatedAt > state.onlineSince)) {
+        state.onlineSince = result.latestCreatedAt;
+      }
+      var added = mergeOnlineOrders(result);
+      if (hadDemo && added === 0) render();
+      save();
+    });
+  }
+
   /* ---------- bump / recall ---------- */
 
   function bump(id) {
@@ -322,6 +448,9 @@
       state.orders.splice(idx, 1);
       state.bumped.push(order);
       state.bumpedTotal += 1;
+      // A bumped paid order must never be re-polled onto the
+      // board — remember it apart from the board state.
+      if (isOnlineOrder(order)) markOnlineBumped(order.id);
       save();
       render();
       showToast("Order #" + order.number + " bumped — tap Recall to undo");
@@ -331,6 +460,7 @@
   function recall() {
     var order = state.bumped.pop();
     if (!order) return;
+    if (isOnlineOrder(order)) unmarkOnlineBumped(order.id);
     state.orders.push(order);
     save();
     render();
@@ -340,10 +470,20 @@
   }
 
   function resetDemo() {
-    try { localStorage.removeItem(STORAGE_KEY); } catch (e) {}
+    // "Reset demo" reseeds the demo orders — but a paid online
+    // order is real, so it stays on the board, stays bumped if it
+    // was bumped, and the poll watermark is kept. Only the demo
+    // seed and hand-added test orders are replaced.
+    var online = state.orders.filter(isOnlineOrder);
+    var bumpedOnline = state.bumped.filter(isOnlineOrder);
+    var keptSince = state.onlineSince;
     KDS_DATA.fetchOrders().then(function (orders) {
-      state = { orders: orders, bumped: [], bumpedTotal: 0,
-                nextNumber: Math.max.apply(null, orders.map(function (o) { return o.number; })) + 1 };
+      var maxNum = Math.max.apply(null, orders.map(function (o) { return o.number; }));
+      online.forEach(function (o) { if (o.number > maxNum) maxNum = o.number; });
+      state = { orders: orders.concat(online), bumped: bumpedOnline,
+                bumpedTotal: bumpedOnline.length,
+                nextNumber: maxNum + 1,
+                onlineSince: keptSince };
       save();
       render();
       showToast("Demo orders reloaded");
@@ -543,9 +683,40 @@
       });
     }
 
+    // Paid online orders: poll the Worker now, then every 15s,
+    // and whenever this screen becomes visible again (a monitor
+    // that slept should catch up at once).
+    setOnlineStatus("checking");
+    pollOnline();
+    setInterval(pollOnline, KDS_DATA.POLL_MS);
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden) pollOnline();
+    });
+
     tick();
     setInterval(tick, 15000);
   }
 
   document.addEventListener("DOMContentLoaded", init);
+
+  /* ---------------- test / debug API ---------------- */
+  if (typeof window !== "undefined") {
+    window.KDS_APP = {
+      getState: function () { return state; },
+      getOnlineStatus: function () { return onlineStatus; },
+      mergeOnlineOrders: mergeOnlineOrders,
+      pollOnline: pollOnline,
+      setOnlineStatus: setOnlineStatus,
+      isOnlineOrder: isOnlineOrder,
+      isDemoOrder: isDemoOrder,
+      loadBumpedOnlineIds: loadBumpedOnlineIds,
+      markOnlineBumped: markOnlineBumped,
+      unmarkOnlineBumped: unmarkOnlineBumped,
+      bump: bump,
+      recall: recall,
+      resetDemo: resetDemo,
+      render: render,
+      ticketHTML: ticketHTML
+    };
+  }
 })();

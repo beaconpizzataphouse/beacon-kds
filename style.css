@@ -64,6 +64,11 @@ header {
   padding: 4px 9px;
   white-space: nowrap;
 }
+/* Online feed is flowing — paid orders are landing on the board. */
+.demo-badge.live {
+  background: var(--fresh);
+  color: #08130c;
+}
 
 /* Station label — which monitor this is, readable at a glance.
    The no-pizza station flips to a light pill so the two monitors
@@ -192,6 +197,25 @@ header {
 }
 .type-badge.takeout { background: #3d2b1d; color: #e8b98a; }
 
+/* Paid online order — green pill next to the TAKEOUT badge. */
+.paid-badge {
+  display: inline-block;
+  font-size: 0.9rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  border-radius: 6px;
+  padding: 4px 9px;
+  margin-top: 8px;
+  margin-left: 6px;
+  background: var(--fresh);
+  color: #08130c;
+}
+.order-pickup {
+  font-size: 1.1rem;
+  color: var(--ink);
+  margin-top: 4px;
+}
+
 .elapsed {
   text-align: right;
   font-variant-numeric: tabular-nums;
@@ -235,6 +259,19 @@ header {
   font-size: 1.1rem;
   color: var(--warn);
   margin: 2px 0 0 2.1em;
+}
+/* Online order spec line (toppings/halves, flavor + celery +
+   sauce, add-ins) and the customer's note, under the item. */
+.item-detail {
+  font-size: 1.1rem;
+  color: var(--ink);
+  margin: 2px 0 0 2.1em;
+}
+.item-notes {
+  font-size: 1.1rem;
+  color: var(--warn);
+  margin: 2px 0 0 2.1em;
+  font-style: italic;
 }
 
 .ticket-foot {

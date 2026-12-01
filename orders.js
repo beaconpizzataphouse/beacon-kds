@@ -3,18 +3,19 @@
    ----------------------------------------------------------------
    THIS IS THE ONE FILE that talks to the outside world.
 
-   Right now it returns built-in DEMO orders so the kitchen
-   display can be tried out with no setup and no accounts.
+   Two sources:
+   - DEMO orders (below) so the display can be tried out with no
+     setup. fetchOrders() returns them; "Reset demo" reseeds them.
+   - ONLINE orders — paid orders from the customer ordering site.
+     They live in the Cloudflare Worker's KV store; the KDS polls
+     GET /orders?since=<ISO> (fetchOnlineOrders) and app.js merges
+     new ones onto the board. The Worker is the only thing that
+     talks to Square — the KDS never sees a card or a credential.
 
-   TO WIRE UP SQUARE LATER: replace the body of fetchOrders()
-   below with a call to Square's Orders API (list the open
-   orders for the Beacon location, then map each Square order
-   into the shape below). Nothing else in the app needs to
-   change — app.js only ever calls KDS_DATA.fetchOrders() and
-   works with orders shaped like this:
+   Every order, from either source, is shaped like this:
 
      {
-       id: "ord-214",            // unique id (Square order id later)
+       id: "ord-214",            // unique id (online orders: "online-<orderId>")
        number: 214,              // order number shown on the ticket
        name: "Mike R.",          // customer name, or "Table 4"
        type: "takeout",          // "takeout" | "dine-in"
@@ -26,6 +27,14 @@
            category: "wings", mods: ["BBQ", "Extra ranch"] }
        ]
      }
+
+   Online orders also carry `paid: true`, `pickupTime`
+   ("Tue Dec 2 at 5:30 PM"), and each item may carry `detail`
+   (the full spec line — toppings/halves, flavor + celery +
+   sauce, add-ins) and `notes`, which the ticket renders under
+   the item. For online items `mods` is empty on purpose: the
+   detail already contains the modifier names, so showing both
+   would print the same toppings twice.
 
    The demo orders below use the REAL Beacon menu, taken from the
    Square catalog export (square-catalog-2026-11-21.csv, 351 active
@@ -44,10 +53,6 @@
    a category here. An item with no category (or an unknown one)
    is treated as NOT a pizza, so it shows on both screens —
    nothing is ever hidden by a missing category.
-
-   No Square credentials exist yet — do NOT attempt a live
-   Square connection from this file until the owner authorizes
-   a Square developer app (OAuth) for Beacon.
    ================================================================ */
 
 window.KDS_DATA = (function () {
@@ -139,6 +144,113 @@ window.KDS_DATA = (function () {
     return stationItems(order, station).length > 0;
   }
 
+  /* ---------- online orders (Cloudflare Worker) ---------- */
+
+  var WORKER_URL = "https://beacon-order-api.beaconpizzataphouse.workers.dev";
+  var POLL_MS = 15000; // poll every 15s (same cadence as the clock tick)
+
+  // The ordering site's cart categories are plural-ish
+  // ("sandwiches", "soups", "apps"); the KDS uses the singular
+  // set. Only "pizza" matters for the station filter, but mapping
+  // keeps the board data consistent.
+  var SITE_CATEGORY = {
+    pizza: "pizza", wings: "wings", sandwiches: "sandwich",
+    pasta: "pasta", soups: "soup", salad: "salad",
+    apps: "side", desserts: "dessert", drinks: "drink"
+  };
+  function mapCategory(siteCat) {
+    return SITE_CATEGORY[siteCat] || siteCat || "";
+  }
+
+  // The number shown on the ticket. The Worker stores the
+  // customer-facing order number ("number"); older orders only
+  // have the unique orderId ("web-<device>-<number>" or "101"),
+  // so fall back to the trailing digits of that.
+  function onlineOrderNumber(o) {
+    if (o && Number.isInteger(o.number)) return o.number;
+    var m = o && o.orderId ? String(o.orderId).match(/(\d+)\s*$/) : null;
+    return m ? parseInt(m[1], 10) : 0;
+  }
+
+  /* A Worker order item -> a KDS ticket line. The site's `detail`
+     is the complete human spec for the line (toppings/halves for
+     a pizza, flavor + celery + sauce for wings, add-ins for a
+     sandwich) — it already contains the modifier names, so `mods`
+     stays empty and the ticket shows one clear spec line instead
+     of the same toppings twice. */
+  function mapOnlineItem(it) {
+    it = it || {};
+    return {
+      qty: it.qty || 1,
+      size: it.size || "",
+      name: it.name || "Item",
+      price: (typeof it.priceCents === "number") ? it.priceCents / 100 : 0,
+      category: mapCategory(it.category),
+      mods: [],
+      detail: it.detail || "",
+      notes: it.notes || ""
+    };
+  }
+
+  /* A Worker paid order -> a KDS order. The id is prefixed so it
+     can never collide with a demo ("ord-…") or manual
+     ("ord-local-…") order id. */
+  function mapOnlineOrder(o) {
+    o = o || {};
+    var placedAt = Date.parse(o.createdAt);
+    if (isNaN(placedAt)) placedAt = Date.now();
+    return {
+      id: "online-" + String(o.orderId || ("web-" + placedAt)),
+      number: onlineOrderNumber(o),
+      name: o.customerName || "Online order",
+      type: "takeout",
+      placedAt: placedAt,
+      items: (Array.isArray(o.items) ? o.items : []).map(mapOnlineItem),
+      pickupTime: o.pickupTime || "",
+      paid: true,
+      paymentId: o.paymentId || ""
+    };
+  }
+
+  /* Poll the Worker for paid orders created after `sinceIso`.
+     Resolves to { orders: [KDS orders], latestCreatedAt } or
+     null when the Worker can't be reached or answers badly —
+     the caller treats null as "offline" and keeps the board. */
+  function fetchOnlineOrders(sinceIso) {
+    var since = sinceIso || "1970-01-01T00:00:00.000Z";
+    var p;
+    try {
+      p = fetch(WORKER_URL + "/orders?since=" + encodeURIComponent(since));
+    } catch (e) {
+      return Promise.resolve(null); // no fetch at all -> offline
+    }
+    return p
+      .then(function (res) {
+        if (!res.ok) throw new Error("HTTP " + res.status);
+        return res.json();
+      })
+      .then(function (data) {
+        if (!data || !data.ok || !Array.isArray(data.orders)) {
+          throw new Error("bad response");
+        }
+        var latest = since;
+        data.orders.forEach(function (o) {
+          if (o.createdAt && o.createdAt > latest) latest = o.createdAt;
+        });
+        return { orders: data.orders.map(mapOnlineOrder), latestCreatedAt: latest };
+      })
+      .catch(function () { return null; });
+  }
+
+  /* First poll of a fresh board: today's orders only, from local
+     midnight. Older paid orders are already bumped (or abandoned)
+     and must not flood the board. */
+  function initialOnlineSinceIso() {
+    var d = new Date();
+    d.setHours(0, 0, 0, 0);
+    return d.toISOString();
+  }
+
   /* The app's only entry point for order data. Returns a Promise
      that resolves to an array of orders (newest first). Later
      this will await the Square Orders API instead. */
@@ -148,6 +260,14 @@ window.KDS_DATA = (function () {
 
   return {
     fetchOrders: fetchOrders,
+    fetchOnlineOrders: fetchOnlineOrders,
+    initialOnlineSinceIso: initialOnlineSinceIso,
+    mapOnlineOrder: mapOnlineOrder,
+    mapOnlineItem: mapOnlineItem,
+    onlineOrderNumber: onlineOrderNumber,
+    mapCategory: mapCategory,
+    WORKER_URL: WORKER_URL,
+    POLL_MS: POLL_MS,
     buildDemoOrders: buildDemoOrders,
     isPizzaItem: isPizzaItem,
     stationItems: stationItems,
