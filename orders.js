@@ -212,7 +212,8 @@ window.KDS_DATA = (function () {
       items: (Array.isArray(o.items) ? o.items : []).map(mapOnlineItem),
       pickupTime: o.pickupTime || "",
       paid: o.paid === true || !!o.paymentId,
-      paymentId: o.paymentId || ""
+      paymentId: o.paymentId || "",
+      employee: (typeof o.employee === "string" && o.employee) || ""
     };
   }
 
