@@ -308,11 +308,14 @@
       ? '<span class="paid-badge">PAID \u2713</span>' : "";
     var pickupLine = order.pickupTime
       ? '<div class="order-pickup">Pickup ' + esc(order.pickupTime) + "</div>" : "";
+    var empLine = order.employee
+      ? '<div class="order-employee">Server: ' + esc(order.employee) + "</div>" : "";
 
     return '<article class="ticket status-' + status + '" data-id="' + esc(order.id) + '">' +
       '<div class="ticket-head"><div>' +
         '<div class="order-no">#' + order.number + "</div>" +
         '<div class="order-name">' + esc(order.name) + "</div>" +
+        empLine +
         pickupLine +
         '<span class="type-badge' + typeClass + '">' + typeLabel + "</span>" + paidBadge +
       "</div>" +
