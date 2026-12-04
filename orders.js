@@ -203,11 +203,15 @@ window.KDS_DATA = (function () {
       id: "online-" + String(o.orderId || ("web-" + placedAt)),
       number: onlineOrderNumber(o),
       name: o.customerName || "Online order",
-      type: "takeout",
+      /* POS orders carry their real type/paid state (Vince, Dec 4 2026):
+         dine-in shows DINE-IN, pickup shows TAKEOUT, and an unpaid POS
+         order shows no PAID badge. Online orders have no type (takeout)
+         and no paid field — they prove payment with paymentId. */
+      type: o.type === "dine-in" ? "dine-in" : "takeout",
       placedAt: placedAt,
       items: (Array.isArray(o.items) ? o.items : []).map(mapOnlineItem),
       pickupTime: o.pickupTime || "",
-      paid: true,
+      paid: o.paid === true || !!o.paymentId,
       paymentId: o.paymentId || ""
     };
   }
