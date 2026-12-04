@@ -216,6 +216,13 @@ header {
   margin-top: 4px;
 }
 
+/* Who took the order (POS employee login, Dec 4 2026). */
+.order-employee {
+  font-size: 1.1rem;
+  color: var(--muted);
+  margin-top: 4px;
+}
+
 .elapsed {
   text-align: right;
   font-variant-numeric: tabular-nums;
